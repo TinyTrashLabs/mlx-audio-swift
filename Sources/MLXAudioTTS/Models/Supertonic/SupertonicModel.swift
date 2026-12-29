@@ -42,7 +42,7 @@ public final class SupertonicModel: SpeechGenerationModel, @unchecked Sendable {
     let vectorField: SupertonicVectorField
     let vocoder: SupertonicVocoder
     private let modelDirectory: URL
-    private var styleCache: [String: (ttl: MLXArray, dp: MLXArray)] = [:]
+    private var styleCache: [String: (ttl: MLXArray, dp: MLXArray, changed: TimeInterval)] = [:]
     private let styleCacheLock = NSLock()
 
     // MLX on Apple silicon defaults to TF32-style tensor-op GEMMs for fp32
@@ -115,10 +115,15 @@ public final class SupertonicModel: SpeechGenerationModel, @unchecked Sendable {
     func voiceStyle(_ name: String) throws -> (ttl: MLXArray, dp: MLXArray) {
         styleCacheLock.lock()
         defer { styleCacheLock.unlock() }
-        if let cached = styleCache[name] { return cached }
         let url = name.hasPrefix("/")
             ? URL(fileURLWithPath: name)
             : modelDirectory.appendingPathComponent("voice_styles/\(name).json")
+        // A custom style can be remade in place, so its path alone doesn't identify it.
+        let changed = name.hasPrefix("/")
+            ? (try? FileManager.default.attributesOfItem(atPath: name)[.modificationDate] as? Date)?
+                .timeIntervalSinceReferenceDate ?? 0
+            : 0
+        if let cached = styleCache[name], cached.changed == changed { return (cached.ttl, cached.dp) }
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw SupertonicError.missingFile(url.path)
         }
@@ -130,7 +135,7 @@ public final class SupertonicModel: SpeechGenerationModel, @unchecked Sendable {
             throw SupertonicError.invalidInput("malformed voice style \(name)")
         }
         let style = (ttl: ttl, dp: dp)
-        styleCache[name] = style
+        styleCache[name] = (ttl, dp, changed)
         return style
     }
 
